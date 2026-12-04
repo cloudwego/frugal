@@ -42,9 +42,10 @@ func EncodeObject(buf []byte, w thrift.NocopyWriter, val interface{}) (int, erro
 
 // DecodeObject deserializes buf into val with Thrift Binary Protocol.
 // Strings and binary slices decoded from fields tagged with "nocopy" reference buf directly.
+// Other string and binary fields share an internal owned copy of buf.
 // Do not modify or reuse buf while those values are in use.
 func DecodeObject(buf []byte, val interface{}) (int, error) {
-	return reflect.Decode(buf, val)
+	return reflect.DecodeOwned(buf, val)
 }
 
 // Pretouch ...

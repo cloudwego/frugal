@@ -207,6 +207,7 @@ func newTType(x *defs.Type) *tType {
 		updateListAppendFunc(t)
 	case tMAP:
 		updateMapAppendFunc(t)
+		setPrimitiveMapFastPath(t)
 	case tSTRUCT:
 		t.AppendFunc = appendStruct
 	default:

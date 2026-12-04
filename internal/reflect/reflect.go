@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"unsafe"
 )
 
@@ -85,6 +86,20 @@ func Append(b []byte, v interface{}) ([]byte, error) {
 }
 
 func Decode(b []byte, v interface{}) (int, error) {
+	return decode(b, nil, v)
+}
+
+// DecodeOwned copies the transport payload once and lets decoded string and
+// binary fields reference that immutable copy. Fields tagged with "nocopy"
+// continue to reference the caller-provided payload.
+func DecodeOwned(b []byte, v interface{}) (int, error) {
+	owned := append([]byte(nil), b...)
+	n, err := decode(b, owned, v)
+	runtime.KeepAlive(owned)
+	return n, err
+}
+
+func decode(b, owned []byte, v interface{}) (int, error) {
 	panicIfHackErr()
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Ptr {
@@ -101,7 +116,13 @@ func Decode(b []byte, v interface{}) (int, error) {
 		return 0, err
 	}
 	d := decoderPool.Get().(*tDecoder)
+	d.borrowInput = owned != nil
+	d.inputLen = len(b)
+	d.ownedInput = owned
 	n, err := d.Decode(b, rv.UnsafePointer(), sd, maxDepthLimit)
+	d.borrowInput = false
+	d.inputLen = 0
+	d.ownedInput = nil
 	decoderPool.Put(d)
 	return n, err
 }

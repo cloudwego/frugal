@@ -48,6 +48,15 @@ type tDecoder struct {
 	// for bool, int8, int16, int32, int64, float64
 	// for string, we only use it for (*sliceHeader).Data, not for []string, coz it contains pointer
 	s span
+	// borrowInput lets ordinary string and binary fields reference one owned
+	// payload copy while fields tagged with "nocopy" still reference the input.
+	borrowInput bool
+	inputLen    int
+	ownedInput  []byte
+}
+
+func (d *tDecoder) borrowedInput(b []byte) []byte {
+	return d.ownedInput[d.inputLen-len(b):]
 }
 
 func (d *tDecoder) Malloc(n, align int, abiType uintptr) unsafe.Pointer {
@@ -247,6 +256,9 @@ func (d *tDecoder) decodeType(t *tType, b []byte, p unsafe.Pointer, maxdepth int
 	}
 	switch t.T {
 	case tSTRING:
+		if d.borrowInput {
+			return decodeStringNoCopy(t, d.borrowedInput(b), p)
+		}
 		if len(b) < strHeaderLen {
 			return 0, io.ErrShortBuffer
 		}
@@ -304,6 +316,9 @@ func (d *tDecoder) decodeType(t *tType, b []byte, p unsafe.Pointer, maxdepth int
 		if kt.IsPointer && sizeOverflows(l, kt.V.Size) ||
 			vt.IsPointer && sizeOverflows(l, vt.V.Size) {
 			return mapHeaderLen, errSizeOverflow
+		}
+		if n, err, ok := d.decodePrimitiveMap(t, b, p, l); ok {
+			return n, err
 		}
 
 		// decode map
