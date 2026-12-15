@@ -22,6 +22,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -458,8 +459,7 @@ func TestDecodeStringShortBuffer(t *testing.T) {
 	var result string
 	ptr := unsafe.Pointer(&result)
 
-	// header truncated: fewer than strHeaderLen bytes to even read the length.
-	// this is a genuine short buffer, not corrupted data.
+	// A truncated header does not contain a length to check.
 	for _, data := range [][]byte{nil, {0x00}, {0x00, 0x00, 0x00}} {
 		n, err := decoder.decodeType(typ, data, ptr, 1)
 		assert.True(t, err == io.ErrShortBuffer)
@@ -485,8 +485,7 @@ func TestDecodeStringShortBuffer(t *testing.T) {
 	assert.Equal(t, "hello", result)
 }
 
-// assertSizeLimit asserts err is a thrift SIZE_LIMIT protocol exception, i.e. a
-// decoded size that exceeds the remaining buffer (likely corrupted data).
+// assertSizeLimit checks for a Thrift SIZE_LIMIT protocol exception.
 func assertSizeLimit(t *testing.T, err error) {
 	t.Helper()
 	var pe *thrift.ProtocolException
@@ -497,43 +496,32 @@ func assertSizeLimit(t *testing.T, err error) {
 }
 
 func TestDecodeSizeExceedsBuffer(t *testing.T) {
-	// string / binary: declared length exceeds the remaining buffer
-	decoder := &tDecoder{}
-	typ := &tType{T: tSTRING, Tag: defs.T_string}
-	var s string
-	data := []byte{0x00, 0x00, 0x00, 0x05, 'h', 'e', 'l', 'l'} // length=5, only 4 bytes
-	_, err := decoder.decodeType(typ, data, unsafe.Pointer(&s), 1)
-	assertSizeLimit(t, err)
-	_, err = decodeStringNoCopy(typ, data, unsafe.Pointer(&s))
-	assertSizeLimit(t, err)
-
-	// list: element count far exceeds the remaining buffer
-	{
-		type Msg struct {
-			L []int32 `frugal:"1,default,list<i32>"`
-		}
-		b := []byte{
-			byte(tLIST), 0x00, 0x01, // field: type=LIST id=1
-			byte(tI32),             // element type
-			0x7f, 0xff, 0xff, 0xff, // count = 2147483647
-			byte(tSTOP),
-		}
-		_, err := Decode(b, &Msg{})
-		assertSizeLimit(t, err)
+	type Msg struct {
+		S string          `frugal:"1,default,string"`
+		B []byte          `frugal:"2,default,binary,nocopy"`
+		L []int64         `frugal:"3,default,list<i64>"`
+		M map[int16]int64 `frugal:"4,default,map<i16:i64>"`
+		T []string        `frugal:"5,default,set<string>"`
 	}
-
-	// map: entry count far exceeds the remaining buffer
-	{
-		type Msg struct {
-			M map[int32]int32 `frugal:"1,default,map<i32:i32>"`
-		}
-		b := []byte{
-			byte(tMAP), 0x00, 0x01, // field: type=MAP id=1
-			byte(tI32), byte(tI32), // key type, value type
-			0x7f, 0xff, 0xff, 0xff, // count = 2147483647
-			byte(tSTOP),
-		}
-		_, err := Decode(b, &Msg{})
-		assertSizeLimit(t, err)
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"string", []byte{byte(tSTRING), 0, 1, 0, 0, 0, 5, 'h', 'e', 'l', 'l'}, "5 bytes, 4 remaining"},
+		{"binary_nocopy", []byte{byte(tSTRING), 0, 2, 0, 0, 0, 5, 'h', 'e', 'l', 'l'}, "5 bytes, 4 remaining"},
+		{"list", []byte{byte(tLIST), 0, 3, byte(tI64), 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1}, "16 bytes, 8 remaining"},
+		{"set", []byte{byte(tSET), 0, 5, byte(tSTRING), 0, 0, 0, 2, 0, 0, 0, 0}, "8 bytes, 4 remaining"},
+		{"large_list", []byte{byte(tLIST), 0, 3, byte(tI64), 0x7f, 0xff, 0xff, 0xff}, "17179869176 bytes, 0 remaining"},
+		{"large_map", []byte{byte(tMAP), 0, 4, byte(tI16), byte(tI64), 0x7f, 0xff, 0xff, 0xff}, "21474836470 bytes, 0 remaining"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Check both decoding a known field and skipping an unknown field.
+			for _, dst := range []any{&Msg{}, &struct{}{}} {
+				_, err := Decode(tc.data, dst)
+				assertSizeLimit(t, err)
+				assert.True(t, strings.Contains(err.Error(), tc.want), err)
+			}
+		})
 	}
 }

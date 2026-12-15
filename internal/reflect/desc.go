@@ -61,17 +61,21 @@ func createStructDesc(rv reflect.Value) (*structDesc, error) {
 	if sd := sds.Get(abiType); sd != nil {
 		return sd, nil
 	}
-	prefetchedTypes, prefetchedDescs = nil, nil
-	sd, err := newStructDescAndPrefetch(rt)
+	p := structPrefetch{
+		descs: make(map[reflect.Type]*structDesc),
+		types: make(map[*tType]*structDesc),
+	}
+	sd, err := p.load(rt)
 	if err != nil {
-		// clean up partial state if prefetch fails on a recursive type
-		for _, t := range prefetchedTypes {
-			t.Sd = nil
-		}
-		for _, t := range prefetchedDescs {
-			delete(prefetchStructDescCache, t)
-		}
 		return nil, err
+	}
+	// Publish only complete descriptors. A nested type may fail to resolve
+	// or panic in InitDefault after we have already seen a recursive reference.
+	for t, d := range p.descs {
+		prefetchStructDescCache[t] = d
+	}
+	for t, d := range p.types {
+		t.Sd = d
 	}
 	sds.Set(abiType, sd)
 	if rv.Kind() == reflect.Ptr {
@@ -82,61 +86,50 @@ func createStructDesc(rv reflect.Value) (*structDesc, error) {
 
 var prefetchStructDescCache = map[reflect.Type]*structDesc{}
 
-// recorded during createStructDesc to roll back on error
-var (
-	prefetchedTypes []*tType
-	prefetchedDescs []reflect.Type
-)
+type structPrefetch struct {
+	descs map[reflect.Type]*structDesc
+	types map[*tType]*structDesc
+}
 
-func newStructDescAndPrefetch(t reflect.Type) (*structDesc, error) {
+func (p *structPrefetch) load(t reflect.Type) (*structDesc, error) {
 	if sd := prefetchStructDescCache[t]; sd != nil {
+		return sd, nil
+	}
+	if sd := p.descs[t]; sd != nil {
 		return sd, nil
 	}
 	sd, err := newStructDesc(t)
 	if err != nil {
 		return nil, err
 	}
-	prefetchStructDescCache[t] = sd
-	prefetchedDescs = append(prefetchedDescs, t)
-	if err := prefetchSubStructDesc(sd); err != nil {
-		return nil, err
+	p.descs[t] = sd // break cycles before following nested fields
+	for _, f := range sd.fields {
+		if err := p.fetch(f.Type); err != nil {
+			return nil, err
+		}
 	}
 	return sd, nil
 }
 
-func prefetchSubStructDesc(d *structDesc) error {
-	for i := range d.fields {
-		f := d.fields[i]
-		switch f.Type.T {
-		case tSTRUCT, tMAP, tLIST, tSET:
-			if err := fetchStructDesc(f.Type); err != nil {
-				return err
-			}
+func (p *structPrefetch) fetch(t *tType) error {
+	switch t.T {
+	case tMAP:
+		if err := p.fetch(t.K); err != nil {
+			return err
 		}
-	}
-	return nil
-}
-
-func fetchStructDesc(t *tType) error {
-	if t.T == tMAP {
-		err := fetchStructDesc(t.K)
+		fallthrough
+	case tLIST, tSET:
+		return p.fetch(t.V)
+	case tSTRUCT:
+		if t.Sd != nil || p.types[t] != nil {
+			return nil
+		}
+		sd, err := p.load(t.RT)
 		if err != nil {
 			return err
 		}
-		return fetchStructDesc(t.V)
+		p.types[t] = sd
 	}
-	if t.T == tLIST || t.T == tSET {
-		return fetchStructDesc(t.V)
-	}
-	if t.T != tSTRUCT || t.Sd != nil {
-		return nil
-	}
-	sd, err := newStructDescAndPrefetch(t.RT)
-	if err != nil {
-		return err
-	}
-	t.Sd = sd
-	prefetchedTypes = append(prefetchedTypes, t)
 	return nil
 }
 
@@ -234,7 +227,7 @@ func (d *structDesc) fromDefsFields(ff []defs.Field) {
 		}
 	}
 	d.maxID = maxFieldID
-	d.fieldIdx = make([]int, maxFieldID+1)
+	d.fieldIdx = make([]int, int(maxFieldID)+1)
 	for i := range d.fieldIdx {
 		d.fieldIdx[i] = -1
 	}

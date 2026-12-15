@@ -73,6 +73,40 @@ type CompilerTestSubStruct struct {
 	Y *CompilerTestSubStruct `frugal:"1,default,CompilerTestSubStruct"`
 }
 
+func TestCheckSizes(t *testing.T) {
+	p := thrift.Binary
+	for _, size := range []int{0, 1, -1, 1<<31 - 1} {
+		for _, tc := range []struct {
+			typ    thrift.TType
+			header []byte
+			item   []byte
+		}{
+			{thrift.STRING, p.AppendI32(nil, int32(size)), []byte{'a'}},
+			{thrift.LIST, p.AppendListBegin(nil, thrift.I32, size), p.AppendI32(nil, 42)},
+			{thrift.SET, p.AppendSetBegin(nil, thrift.I32, size), p.AppendI32(nil, 42)},
+			{thrift.MAP, p.AppendMapBegin(nil, thrift.I32, thrift.I32, size), p.AppendI32(p.AppendI32(nil, 42), 7)},
+		} {
+			buf := tc.header
+			if size == 1 {
+				buf = append(buf, tc.item...)
+			}
+			_, n, err := Check(buf, tc.typ)
+			if size < 0 || size > 1 {
+				if err == nil {
+					t.Fatalf("Check(%v) accepted size %d", tc.typ, size)
+				}
+				continue
+			}
+			if err != nil || n != len(buf) {
+				t.Fatalf("Check(%v, size %d) consumed %d of %d bytes, err = %v", tc.typ, size, n, len(buf), err)
+			}
+			if _, _, err := Check(buf[:len(buf)-1], tc.typ); err == nil {
+				t.Fatalf("Check(%v, size %d) accepted a truncated buffer", tc.typ, size)
+			}
+		}
+	}
+}
+
 func FuzzMain(f *testing.F) {
 	// avoid OOM
 	var limit uint64 = 4 * GB

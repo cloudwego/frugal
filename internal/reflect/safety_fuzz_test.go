@@ -38,34 +38,84 @@ type fuzzLeaf struct {
 	S string `frugal:"1,default,string"`
 }
 
-func FuzzDecode(f *testing.F) {
-	for _, b := range [][]byte{
-		{}, {0}, {byte(tI64), 0, 2},
-		{byte(tBOOL), 0, 1, 2, 0},
-		{byte(tMAP), 0, 4, byte(tBOOL), byte(tI32), 0, 0, 0, 1, 2, 0, 0, 0, 7, 0},
-		{byte(tLIST), 0, 5, byte(tI64), 0x7f, 0xff, 0xff, 0xff, 0},
-	} {
-		f.Add(b)
+// Missing default fields decode to nil containers, which encode as empty ones.
+func (v *fuzzStruct) normalizeContainers() {
+	if v.M == nil {
+		v.M = map[bool]int32{}
 	}
+	if v.L == nil {
+		v.L = []int64{}
+	}
+	if v.P == nil {
+		v.P = []*fuzzStruct{}
+	}
+	if v.V == nil {
+		v.V = map[string][]byte{}
+	}
+	if v.C == nil {
+		v.C = map[string]fuzzLeaf{}
+	}
+	for _, child := range v.P {
+		child.normalizeContainers()
+	}
+}
 
-	b, err := Append(nil, &fuzzStruct{
-		B: true, S: "hello", M: map[bool]int32{false: 7, true: 8},
+type decodeSeed struct {
+	name string
+	data []byte
+	want fuzzStruct
+}
+
+func validDecodeSeeds(t testing.TB) []decodeSeed {
+	i := int64(42)
+	full := fuzzStruct{
+		B: true, I: &i, S: "hello", M: map[bool]int32{false: 7, true: 8},
 		L: []int64{1, 2}, P: []*fuzzStruct{{S: "nested"}},
 		V: map[string][]byte{"a": {1, 2}, "b": {3}},
 		C: map[string]fuzzLeaf{"leaf": {S: "value"}},
-	})
-	if err != nil {
-		f.Fatal(err)
 	}
-	f.Add(b)
+	full.normalizeContainers()
+	b, err := Append(nil, &full)
+	assert.Nil(t, err)
+	return []decodeSeed{
+		{"empty", []byte{0}, fuzzStruct{}},
+		{"bool", []byte{byte(tBOOL), 0, 1, 2, 0}, fuzzStruct{}},
+		{"nested_unknown", []byte{byte(tLIST), 0, 6, byte(tSTRUCT), 0, 0, 0, 1, byte(tBYTE), 0, 9, 42, 0, 0},
+			fuzzStruct{P: []*fuzzStruct{{_unknownFields: []byte{byte(tBYTE), 0, 9, 42}}}}},
+		{"bool_key", []byte{byte(tMAP), 0, 4, byte(tBOOL), byte(tI32), 0, 0, 0, 1, 2, 0, 0, 0, 7, 0},
+			fuzzStruct{M: map[bool]int32{false: 7}}},
+		{"full", b, full},
+	}
+}
+
+// Unlike arbitrary fuzz inputs, these seeds must decode successfully.
+func TestDecodeSeeds(t *testing.T) {
+	for _, seed := range validDecodeSeeds(t) {
+		t.Run(seed.name, func(t *testing.T) {
+			var v fuzzStruct
+			n, err := Decode(seed.data, &v)
+			assert.Nil(t, err)
+			assert.Equal(t, len(seed.data), n)
+			assert.DeepEqual(t, seed.want, v)
+		})
+	}
+}
+
+func FuzzDecode(f *testing.F) {
+	for _, seed := range validDecodeSeeds(f) {
+		f.Add(seed.data)
+	}
+	f.Add([]byte{})
+	f.Add([]byte{byte(tI64), 0, 2})
+	f.Add([]byte{byte(tLIST), 0, 5, byte(tI64), 0x7f, 0xff, 0xff, 0xff, 0})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		var v fuzzStruct
 		n, err := Decode(b, &v)
-		if err != nil {
-			return
-		}
 		if n < 0 || n > len(b) {
 			t.Fatalf("Decode consumed %d of %d bytes", n, len(b))
+		}
+		if err != nil {
+			return
 		}
 		encoded, err := Append(nil, &v)
 		if err != nil {
@@ -75,9 +125,12 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("EncodedSize = %d, encoded length = %d", size, len(encoded))
 		}
 		var roundTrip fuzzStruct
-		if _, err := Decode(encoded, &roundTrip); err != nil {
+		n, err = Decode(encoded, &roundTrip)
+		if err != nil {
 			t.Fatal(err)
 		}
-		assert.BytesEqual(t, v._unknownFields, roundTrip._unknownFields)
+		assert.Equal(t, len(encoded), n)
+		v.normalizeContainers()
+		assert.DeepEqual(t, v, roundTrip)
 	})
 }

@@ -24,6 +24,8 @@ import (
 )
 
 // EncodedSize measures the encoded size of val.
+// It panics if val has unsupported field types, including pointers to lists, sets or maps.
+// Use slices and maps directly for optional containers. Optional binary fields may use *[]byte.
 func EncodedSize(val interface{}) int {
 	return reflect.EncodedSize(val)
 }
@@ -41,6 +43,8 @@ func EncodeObject(buf []byte, w thrift.NocopyWriter, val interface{}) (int, erro
 }
 
 // DecodeObject deserializes buf into val with Thrift Binary Protocol.
+// On success, it replaces _unknownFields with the unknown fields in buf.
+// Other fields omitted from buf retain their previous values.
 // Strings and binary slices decoded from fields tagged with "nocopy" reference buf directly.
 // Do not modify or reuse buf while those values are in use.
 func DecodeObject(buf []byte, val interface{}) (int, error) {

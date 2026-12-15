@@ -150,7 +150,7 @@ func (d *tDecoder) Decode(b []byte, base unsafe.Pointer, sd *structDesc, maxdept
 			return i, newRequiredFieldNotSetException(lookupFieldName(sd.rt, sd.GetField(fid).Offset))
 		}
 	}
-	if ufs != nil && ufs.Size() > 0 {
+	if ufs != nil {
 		*(*[]byte)(unsafe.Add(base, sd.unknownFieldsOffset)) = ufs.Copy(b)
 	}
 	return i, nil
@@ -185,10 +185,8 @@ func decodeFixedSizeTypes(t ttype, b []byte, p unsafe.Pointer) int {
 	}
 }
 
-// minWireSize is the minimum number of bytes a value of a given wire type takes
-// in Thrift binary encoding. It is used while decoding to reject corrupted
-// container/string lengths that can not possibly fit in the remaining buffer,
-// before allocating memory for them.
+// minWireSize is the minimum number of bytes a value of a given wire type
+// takes in Thrift binary encoding.
 var minWireSize = [256]int8{
 	tBOOL:   1,
 	tBYTE:   1,
@@ -201,6 +199,15 @@ var minWireSize = [256]int8{
 	tMAP:    6, // header only, may hold zero entries
 	tSET:    5, // header only, may hold zero elements
 	tLIST:   5, // header only, may hold zero elements
+}
+
+// Thrift counts fit in a signed 32-bit integer, but the byte counts may not.
+func minMapBytes(n int, kt, vt ttype) uint64 {
+	return uint64(n) * uint64(minWireSize[kt]+minWireSize[vt])
+}
+
+func minListBytes(n int, et ttype) uint64 {
+	return uint64(n) * uint64(minWireSize[et])
 }
 
 func decodeStringNoCopy(t *tType, b []byte, p unsafe.Pointer) (i int, err error) {
@@ -223,7 +230,7 @@ func decodeStringNoCopy(t *tType, b []byte, p unsafe.Pointer) (i int, err error)
 	}
 
 	if l > len(b)-i {
-		return i, newSizeExceedsBufferException(l, len(b)-i)
+		return i, newSizeExceedsBufferException(uint64(l), len(b)-i)
 	}
 
 	if t.IsBinary {
@@ -265,16 +272,17 @@ func (d *tDecoder) decodeType(t *tType, b []byte, p unsafe.Pointer, maxdepth int
 		}
 
 		if l > len(b)-i {
-			return i, newSizeExceedsBufferException(l, len(b)-i)
+			return i, newSizeExceedsBufferException(uint64(l), len(b)-i)
 		}
 
-		x := d.Malloc(l, 1, 0)
+		x := (*byte)(d.Malloc(l, 1, 0))
+		buf := unsafe.Slice(x, l)
+		copy(buf, b[i:])
 		if t.IsBinary {
-			*(*[]byte)(p) = unsafe.Slice((*byte)(x), l)
+			*(*[]byte)(p) = buf
 		} else {
-			*(*string)(p) = unsafe.String((*byte)(x), l)
+			*(*string)(p) = unsafe.String(x, l)
 		}
-		copy(unsafe.Slice((*byte)(x), l), b[i:])
 		i += l
 		return i, nil
 
@@ -295,11 +303,10 @@ func (d *tDecoder) decodeType(t *tType, b []byte, p unsafe.Pointer, maxdepth int
 			return 0, newTypeMismatchKV(kt.WT, vt.WT, t0, t1)
 		}
 
-		// reject corrupted lengths before allocating the map: every entry needs
-		// at least minWireSize[key]+minWireSize[value] bytes, so l entries can
-		// not fit if they exceed the remaining buffer. likely data is broken.
-		if remain := len(b) - mapHeaderLen; l > remain/(int(minWireSize[kt.WT])+int(minWireSize[vt.WT])) {
-			return mapHeaderLen, newSizeExceedsBufferException(l, remain)
+		// Check the minimum wire size before allocating the map.
+		minBytes := minMapBytes(l, kt.WT, vt.WT)
+		if remain := len(b) - mapHeaderLen; minBytes > uint64(remain) {
+			return mapHeaderLen, newSizeExceedsBufferException(minBytes, remain)
 		}
 		if kt.IsPointer && sizeOverflows(l, kt.V.Size) ||
 			vt.IsPointer && sizeOverflows(l, vt.V.Size) {
@@ -416,11 +423,10 @@ func (d *tDecoder) decodeType(t *tType, b []byte, p unsafe.Pointer, maxdepth int
 			return i, nil
 		}
 
-		// reject corrupted lengths before allocating the slice: every element
-		// needs at least minWireSize[et] bytes, so l elements can not fit if
-		// they exceed the remaining buffer. likely the data is broken.
-		if remain := len(b) - i; l > remain/int(minWireSize[et.WT]) {
-			return i, newSizeExceedsBufferException(l, remain)
+		// Check the minimum wire size before allocating the slice.
+		minBytes := minListBytes(l, et.WT)
+		if remain := len(b) - i; minBytes > uint64(remain) {
+			return i, newSizeExceedsBufferException(minBytes, remain)
 		}
 		if sizeOverflows(l, et.Size) ||
 			et.IsPointer && sizeOverflows(l, et.V.Size) {
