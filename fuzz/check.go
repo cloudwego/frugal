@@ -17,7 +17,6 @@ package fuzz
 import (
 	"fmt"
 	"sort"
-	"strings"
 
 	"github.com/cloudwego/gopkg/protocol/thrift"
 )
@@ -37,21 +36,11 @@ var TypeSize = map[thrift.TType]int{
 }
 
 func isValidType(t thrift.TType) bool {
-	if t < thrift.BOOL || t > thrift.LIST || t == thrift.TType(5) || t == thrift.TType(7) || t == thrift.TType(9) {
-		return false
-	}
-	return true
+	return TypeSize[t] > 0
 }
 
-// Check checks if buf is valid thrift binary-buffered binary.
+// Check parses one Thrift binary value and returns its type and byte length.
 func Check(buf []byte, fieldTypeID thrift.TType) (typ *Type, length int, err error) {
-	defer func() {
-		if panic_err := recover(); panic_err != nil {
-			if strings.Contains(fmt.Sprint(panic_err), "slice bounds out of range") {
-				err = fmt.Errorf(fmt.Sprint(panic_err))
-			}
-		}
-	}()
 	var l int
 	typ = &Type{TypeID: fieldTypeID}
 	switch fieldTypeID {
@@ -80,9 +69,14 @@ func Check(buf []byte, fieldTypeID thrift.TType) (typ *Type, length int, err err
 		length += l
 		return
 	case thrift.STRING:
-		_, l, err = thrift.Binary.ReadString(buf)
-		length += l
-		return
+		size, l, e := thrift.Binary.ReadI32(buf)
+		if e != nil {
+			return nil, 0, e
+		}
+		if size < 0 || int(size) > len(buf)-l {
+			return nil, 0, fmt.Errorf("invalid string size %d", size)
+		}
+		return typ, l + int(size), nil
 	case thrift.STRUCT:
 		fields := make(map[int16]*Type)
 		for {
@@ -120,12 +114,12 @@ func Check(buf []byte, fieldTypeID thrift.TType) (typ *Type, length int, err err
 			return nil, 0, fmt.Errorf("unknown data type %d", keyTypeID)
 		}
 		if !isValidType(valTypeID) {
-			return nil, 0, fmt.Errorf("unknown data type %d", keyTypeID)
+			return nil, 0, fmt.Errorf("unknown data type %d", valTypeID)
 		}
 		if keyTypeID == thrift.LIST || keyTypeID == thrift.SET || keyTypeID == thrift.MAP {
 			return nil, 0, fmt.Errorf("map key cannot be container")
 		}
-		if length+size*(TypeSize[keyTypeID]+TypeSize[valTypeID]) >= len(buf) {
+		if size > (len(buf)-length)/(TypeSize[keyTypeID]+TypeSize[valTypeID]) {
 			return nil, 0, fmt.Errorf("size not enough")
 		}
 		var keyTypes, valTypes Types
@@ -169,7 +163,7 @@ func Check(buf []byte, fieldTypeID thrift.TType) (typ *Type, length int, err err
 		if !isValidType(elemTypeID) {
 			return nil, 0, fmt.Errorf("unknown data type %d", elemTypeID)
 		}
-		if length+size*TypeSize[elemTypeID] >= len(buf) {
+		if size > (len(buf)-length)/TypeSize[elemTypeID] {
 			return nil, 0, fmt.Errorf("size not enough")
 		}
 		strs := make([]string, size)
@@ -223,7 +217,7 @@ func Check(buf []byte, fieldTypeID thrift.TType) (typ *Type, length int, err err
 		if !isValidType(elemTypeID) {
 			return nil, 0, fmt.Errorf("unknown data type %d", elemTypeID)
 		}
-		if length+size*TypeSize[elemTypeID] >= len(buf) {
+		if size > (len(buf)-length)/TypeSize[elemTypeID] {
 			return nil, 0, fmt.Errorf("size not enough")
 		}
 		var elemTypes Types
