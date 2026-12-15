@@ -110,7 +110,7 @@ type cycleOther struct {
 }
 
 func TestRejectContainerPointerInCycle(t *testing.T) {
-	// cycleA is prefetched before cycleB fails; rollback must clear both tType.Sd and prefetchStructDescCache
+	// cycleA is prefetched before cycleB fails. Neither cache should retain it.
 	data := []byte{byte(tSTRUCT), 0, 1, byte(tSTRUCT), 0, 1, byte(tSTOP), byte(tSTOP), byte(tSTOP)}
 	for i := 0; i < 2; i++ {
 		for _, v := range []any{&cycleRoot{}, &cycleOther{}} {
@@ -130,6 +130,52 @@ func TestRejectNestedPointerField(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		_, err := Decode([]byte{byte(tSTOP)}, &Root{})
 		assert.True(t, err != nil && strings.Contains(err.Error(), "nested pointer is not allowed"), err)
+	}
+}
+
+func TestMaxFieldID(t *testing.T) {
+	type Child struct {
+		N int8 `frugal:"65535,required,i8"`
+	}
+	type Root struct {
+		C *Child `frugal:"1,optional,Child"`
+	}
+	// The tag holds the raw 16 bits of the wire field ID (-1).
+	wire := []byte{byte(tSTRUCT), 0, 1, byte(tBYTE), 0xff, 0xff, 42, 0, 0}
+	var got Root
+	n, err := Decode(wire, &got)
+	assert.Nil(t, err)
+	assert.Equal(t, len(wire), n)
+	assert.DeepEqual(t, Root{C: &Child{N: 42}}, got)
+	b, err := Append(nil, &got)
+	assert.Nil(t, err)
+	assert.BytesEqual(t, wire, b)
+	_, err = Decode([]byte{byte(tSTOP)}, &Child{})
+	assert.True(t, err != nil && strings.Contains(err.Error(), "required field"), err)
+}
+
+type panicChild struct{}
+
+func (*panicChild) InitDefault() { panic("InitDefault failed") }
+
+type panicRoot struct {
+	Next *panicRoot  `frugal:"1,optional,panicRoot"`
+	Bad  *panicChild `frugal:"2,optional,panicChild"`
+}
+
+func TestPrefetchPanic(t *testing.T) {
+	type Wrapper struct {
+		Root *panicRoot `frugal:"1,optional,panicRoot"`
+	}
+	// Retry directly and via the recursive field type. Neither cache should
+	// expose the incomplete descriptor after InitDefault panics.
+	for _, v := range []any{&panicRoot{}, &panicRoot{}, &Wrapper{}} {
+		func() {
+			defer func() {
+				assert.Equal[any](t, "InitDefault failed", recover())
+			}()
+			_, _ = Decode([]byte{byte(tSTOP)}, v)
+		}()
 	}
 }
 
