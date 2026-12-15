@@ -47,6 +47,9 @@ func (p *unknownFields) Size() int {
 
 func (p *unknownFields) Copy(b []byte) []byte {
 	sz := p.Size()
+	if sz == 0 {
+		return nil
+	}
 	data := mallocgc(uintptr(sz), 0, false) //  without zeroing
 	ret := unsafe.Slice((*byte)(data), sz)
 	off := 0

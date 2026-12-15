@@ -66,3 +66,41 @@ func TestEmbeddedUnknownFields(t *testing.T) {
 		assert.True(t, v.fields == nil)
 	})
 }
+
+func TestReplaceUnknownFieldsOnReuse(t *testing.T) {
+	type fields struct {
+		_unknownFields []byte
+	}
+	type embedded struct {
+		N *int8 `frugal:"1,optional,i8"`
+		fields
+	}
+	var direct fields
+	var nested embedded
+	for _, tc := range []struct {
+		dst    any
+		fields *fields
+	}{{&direct, &direct}, {&nested, &nested.fields}} {
+		unknown := []byte{byte(tBYTE), 0, 3, 9}
+		_, err := Decode(append(unknown, byte(tSTOP)), tc.dst)
+		assert.Nil(t, err)
+		assert.BytesEqual(t, unknown, tc.fields._unknownFields)
+
+		_, err = Decode(nil, tc.dst)
+		assert.True(t, err != nil)
+		assert.BytesEqual(t, unknown, tc.fields._unknownFields)
+
+		_, err = Decode([]byte{byte(tSTOP)}, tc.dst)
+		assert.Nil(t, err)
+		assert.Nil(t, tc.fields._unknownFields)
+		b, err := Append(nil, tc.dst)
+		assert.Nil(t, err)
+		assert.BytesEqual(t, []byte{byte(tSTOP)}, b)
+	}
+	// Omitted known fields retain their values across calls.
+	_, err := Decode([]byte{byte(tBYTE), 0, 1, 7, byte(tSTOP)}, &nested)
+	assert.Nil(t, err)
+	_, err = Decode([]byte{byte(tSTOP)}, &nested)
+	assert.Nil(t, err)
+	assert.Equal(t, int8(7), *nested.N)
+}

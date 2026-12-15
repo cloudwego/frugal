@@ -63,7 +63,7 @@ func skipValue(b []byte, t ttype, maxdepth int) (int, error) {
 			return 0, errNegativeSize
 		}
 		if l > len(b)-strHeaderLen {
-			return 0, newSizeExceedsBufferException(l, len(b)-strHeaderLen)
+			return 0, newSizeExceedsBufferException(uint64(l), len(b)-strHeaderLen)
 		}
 		return strHeaderLen + l, nil
 	}
@@ -115,13 +115,12 @@ func skipValue(b []byte, t ttype, maxdepth int) (int, error) {
 		if minWireSize[vt] == 0 {
 			return 0, newUnknownTypeException(vt)
 		}
-		minSize := int(minWireSize[kt]) + int(minWireSize[vt])
-		// multiply instead of dividing to avoid slow integer division
-		if uint64(l)*uint64(minSize) > uint64(len(b)-mapHeaderLen) {
-			return 0, newSizeExceedsBufferException(l, len(b)-mapHeaderLen)
+		minBytes := minMapBytes(l, kt, vt)
+		if remain := len(b) - mapHeaderLen; minBytes > uint64(remain) {
+			return 0, newSizeExceedsBufferException(minBytes, remain)
 		}
 		if typeToSize[kt] > 0 && typeToSize[vt] > 0 {
-			return mapHeaderLen + l*minSize, nil
+			return mapHeaderLen + int(minBytes), nil
 		}
 		i := mapHeaderLen
 		for j := 0; j < l; j++ {
@@ -160,12 +159,12 @@ func skipValue(b []byte, t ttype, maxdepth int) (int, error) {
 		if minWireSize[et] == 0 {
 			return 0, newUnknownTypeException(et)
 		}
-		minSize := int(minWireSize[et])
-		if uint64(l)*uint64(minSize) > uint64(len(b)-listHeaderLen) {
-			return 0, newSizeExceedsBufferException(l, len(b)-listHeaderLen)
+		minBytes := minListBytes(l, et)
+		if remain := len(b) - listHeaderLen; minBytes > uint64(remain) {
+			return 0, newSizeExceedsBufferException(minBytes, remain)
 		}
 		if typeToSize[et] > 0 {
-			return listHeaderLen + l*minSize, nil
+			return listHeaderLen + int(minBytes), nil
 		}
 		i := listHeaderLen
 		for j := 0; j < l; j++ {
